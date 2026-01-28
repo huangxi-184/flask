@@ -4,10 +4,10 @@ import sys
 from minio import Minio
 from minio.error import S3Error
 
-# 导入配置
-from config import *
+# 添加CORS支持
+from flask_cors import CORS
 
-# 导入数据库模型
+from config import *
 from DB import FileUpload, init_database
 
 # 确保输出立即显示
@@ -17,9 +17,10 @@ sys.stderr.reconfigure(line_buffering=True)
 print("正在启动Flask应用...")
 
 app = Flask(__name__)
-
-# 配置Flask
 app.config['MAX_CONTENT_LENGTH'] = MAX_CONTENT_LENGTH
+
+# 初始化CORS，允许所有跨域请求
+CORS(app)
 
 # 初始化MinIO客户端
 minio_client = Minio(
@@ -48,33 +49,31 @@ def hello_world():
 
 @app.route('/upload', methods=['POST'])
 def upload_file():
-    # 检查是否有文件部分
     if 'file' not in request.files:
         return jsonify({'error': 'No file part'}), 400
     
     file = request.files['file']
-    # 检查是否选择了文件
     if file.filename == '':
         return jsonify({'error': 'No selected file'}), 400
     
     if file:
         # 获取文件大小
-        file.seek(0, 2)  # os.SEEK_END
+        file.seek(0, 2)
         file_size = file.tell()
         file.seek(0)
         
-        # 计算文件哈希值（使用SHA-256）
+        # 计算文件哈希值
         import hashlib
         hasher = hashlib.sha256()
         while True:
-            data = file.read(65536)  # 64KB chunks
+            data = file.read(65536)
             if not data:
                 break
             hasher.update(data)
         file_hash = hasher.hexdigest()
-        file.seek(0)  # 重置文件指针
+        file.seek(0)
         
-        # 检查数据库中是否存在相同哈希值的文件
+        # 检查文件是否已存在
         try:
             existing_file = FileUpload.select().where(FileUpload.file_hash == file_hash).first()
             if existing_file:
@@ -90,7 +89,6 @@ def upload_file():
         
         # 上传到MinIO
         try:
-            # 检查并创建存储桶
             if not minio_client.bucket_exists(MINIO_BUCKET_NAME):
                 minio_client.make_bucket(MINIO_BUCKET_NAME)
                 print(f"成功创建存储桶: {MINIO_BUCKET_NAME}")
@@ -111,7 +109,6 @@ def upload_file():
                 minio_client.set_bucket_policy(MINIO_BUCKET_NAME, json.dumps(policy))
                 print(f"成功设置存储桶 {MINIO_BUCKET_NAME} 的访问策略为公开读取")
             
-            # 上传文件
             minio_client.put_object(
                 bucket_name=MINIO_BUCKET_NAME,
                 object_name=file.filename,
@@ -120,10 +117,10 @@ def upload_file():
                 content_type=file.content_type or 'application/octet-stream'
             )
             
-            # 构建文件URL (MinIO默认会提供访问URL，这里使用MinIO服务地址构建)
-            file_url = f"http://{MINIO_ENDPOINT}/{MINIO_BUCKET_NAME}/{file.filename}"
+            # 生成可在浏览器中访问的URL，使用配置文件中的对外访问地址
+            file_url = f"http://{MINIO_PUBLIC_ENDPOINT}/{MINIO_BUCKET_NAME}/{file.filename}"
             
-            # 保存到MySQL数据库
+            # 保存到数据库
             try:
                 FileUpload.create(
                     filename=file.filename,
@@ -135,7 +132,6 @@ def upload_file():
             except Exception as db_error:
                 print(f"警告：数据库保存失败，但文件已上传到MinIO: {str(db_error)}")
             
-            # 返回文件信息
             return jsonify({
                 'url': file_url,
                 'size': file_size,
@@ -146,7 +142,55 @@ def upload_file():
         except Exception as e:
             return jsonify({'error': f'上传失败: {str(e)}'}), 500
 
+@app.route('/files', methods=['GET'])
+def list_files():
+    """列举上传的文件，支持分页展示和文件名模糊搜索"""
+    try:
+        page = int(request.args.get('page', 1))
+        page_size = int(request.args.get('page_size', 10))
+        filename = request.args.get('filename')
+        
+        # 确保参数有效
+        if page < 1:
+            page = 1
+        if page_size < 1 or page_size > 100:
+            page_size = 10
+        
+        offset = (page - 1) * page_size
+        
+        # 构建查询
+        query = FileUpload.select()
+        
+        # 添加文件名模糊搜索
+        if filename:
+            query = query.where(FileUpload.filename.contains(filename))
+        
+        total = query.count()
+        files = query.order_by(FileUpload.created_at.desc()).offset(offset).limit(page_size)
+        
+        # 构建响应数据
+        file_list = []
+        for file in files:
+            file_list.append({
+                'id': file.id,
+                'filename': file.filename,
+                'url': file.file_url,
+                'size': file.file_size,
+                'hash': file.file_hash,
+                'created_at': file.created_at.strftime('%Y-%m-%d %H:%M:%S') if file.created_at else ''
+            })
+        
+        return jsonify({
+            'files': file_list,
+            'pagination': {
+                'page': page,
+                'page_size': page_size,
+                'total': total,
+                'page_count': len(file_list)
+            }
+        })
+    except Exception as e:
+        return jsonify({'error': f'查询失败: {str(e)}'}), 500
+
 if __name__ == '__main__':
-    app.run(debug=True)
-
-
+    app.run(debug=True, host='0.0.0.0')

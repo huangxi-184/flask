@@ -1,0 +1,85 @@
+services:
+  # MySQL数据库服务
+  mysql:
+    image: mysql:latest
+    container_name: flask-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: '1842196429'
+      MYSQL_DATABASE: 'flask'
+    ports:
+      - "3306:3306"
+      - "33060:33060"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - flask-network
+    restart: no
+
+  # MinIO对象存储服务
+  minio:
+    image: minio/minio:latest
+    container_name: flask-minio
+    environment:
+      MINIO_ROOT_USER: 'admin'
+      MINIO_ROOT_PASSWORD: 'admin123456'
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - "C:/Users/18421/Documents/MinIO:/data"
+    command: server /data --console-address ":9001"
+    networks:
+      - flask-network
+    restart: no
+
+  # Flask后端服务
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: flask-backend
+    ports:
+      - "5000:5000"
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: development
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: root
+      MYSQL_PASSWORD: 1842196429
+      MYSQL_DATABASE: flask
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: admin
+      MINIO_SECRET_KEY: admin123456
+      MINIO_BUCKET_NAME: common-uploads
+      MINIO_SECURE: false
+    depends_on:
+      - mysql
+      - minio
+    networks:
+      - flask-network
+    restart: no
+
+  # Nginx代理服务（用于前端静态文件）
+  nginx:
+    image: nginx:latest
+    container_name: nginx-flask
+    ports:
+      - "80:80"
+    volumes:
+      - ./Web/dist:/usr/share/nginx/html
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf
+    networks:
+      - flask-network
+    restart: no
+    depends_on:
+      - backend
+
+volumes:
+  mysql-data:
+  minio-data:
+
+networks:
+  flask-network:
+    driver: bridge
